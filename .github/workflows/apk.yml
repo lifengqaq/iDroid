@@ -258,6 +258,10 @@ jobs:
           fi
 
       - name: APK
+        env:
+          ANDROID_KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASS }}
+          ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           if ! git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
             export VERSION_NAME="0.0-panvk-$(git rev-parse --short HEAD)"
@@ -268,6 +272,9 @@ jobs:
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
+          echo "=== Verify APK signature ==="
+          BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
+          "$BT/apksigner" verify --print-certs "out/$NAME.apk"
           echo "=== Verify bundled GPU drivers in APK ==="
           unzip -l "out/$NAME.apk" | grep -E 'libvulkan_|libpanvk_powerd|libidroid_vulkan|libmain_hook'
           unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_freedreno.so'
