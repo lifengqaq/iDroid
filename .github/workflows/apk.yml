@@ -1,8 +1,12 @@
 # Builds the Android app with every part (ikernel, fwprep, the GPU path, Turnip + PanVK kbase
-# drivers, panvk-kbase-powerd, the speaker's driver, the IPA installer and DNS bridge) on a Mac,
-# as scripts/build-*.sh do by hand, and keeps it as the run's artifact. A tag v* also puts it on
-# that tag's release: a release made here is the latest at once (not a pre-release), which the
-# app's check for new versions offers (UpdateCheck.java).
+# drivers, panvk-kbase-powerd, the camera provider, speaker driver, IPA installer and DNS bridge).
+#
+# Architecture:
+#   - ios-guest (macos-26-intel): compiles only the iOS/watchOS Mach-O guest bundles & daemons
+#     that require Xcode (avoiding macOS arm64 runner capacity bottlenecks).
+#   - android-native (ubuntu-24.04, parallel): compiles ikernel, reims-vgpu, gpu-host, Turnip +
+#     libadrenotools, and fetches verified PanVK kbase + panvk-kbase-powerd from lifengqaq/mesa.
+#   - build (ubuntu-24.04): assembles, signs, and verifies the complete APK.
 #
 # Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
 # project's key, so a build installs over the last one. Without it (pull requests from forks)
@@ -26,10 +30,11 @@ on:
         description: "Release tag for Android PanVK kbase assets"
         required: false
         default: "android-panvk-latest"
+      macos_runner:
+        description: "macOS runner label for iOS guest bundles (e.g. macos-26-intel, macos-15-intel, macos-26)"
+        required: false
+        default: "macos-26-intel"
 
-# A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
-# the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
-# none, so each pull request would build Turnip and the Metal bundle for itself.
 concurrency:
   group: apk-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -38,21 +43,12 @@ permissions:
   contents: read
 
 jobs:
-  build:
-    runs-on: macos-26
-    timeout-minutes: 120
-    env:
-      # The library takes the metallibs committed in reims-vgpu's working copy, as a Linux host
-      # does, not ones this runner's Xcode compiles: its build script then watches nothing of
-      # Xcode's, whose paths and times differ from runner to runner, and a kept target directory
-      # stays fresh (gpu/README.md).
-      RVG_COMMITTED_METALLIBS: 1
-      PANVK_REPO: ${{ inputs.panvk_repo || 'lifengqaq/mesa' }}
-      PANVK_TAG: ${{ inputs.panvk_tag || 'android-panvk-latest' }}
+  ios-guest:
+    name: iOS guest bundles (Xcode)
+    runs-on: ${{ inputs.macos_runner || 'macos-26-intel' }}
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
-        with:
-          fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
 
       - name: Toolchains
         run: |
@@ -65,20 +61,60 @@ jobs:
           echo "IOS_MIN=$SDK_VER" >> "$GITHUB_ENV"
           echo "WATCHOS_MIN=$SDK_VER" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
-          test -d "$ANDROID_HOME/ndk/29.0.14206865"
-          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
 
-      - uses: actions/setup-go@v7
+      - uses: actions/cache@v6
+        id: bundle
         with:
-          go-version-file: tools/fwprep/go.mod
-          cache-dependency-path: tools/fwprep/go.sum
+          path: |
+            build/gpu/bundle/reims-graphics.bundle
+            build/gpu/bundle-watch/reims-graphics.bundle
+          key: bundle3-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh') }}
 
-      # reims-vgpu's build (Rust) is most of the time: its dependencies, its target directory and
-      # the two working copies themselves are kept between runs, per pinned sources (gpu/sources.lock)
-      # and patches. scripts/gpu-sources.sh is in no key: a change to it changes no source, and it
-      # brings a kept working copy to what it would make anew.
-      # The working copies are kept because cargo goes by the sources' times: a new clone is
-      # newer than a kept target directory, and every crate of the two is built again.
+      - name: Camera provider, speaker driver, IPA installer and DNS bridge (iOS)
+        run: |
+          scripts/build-camera.sh
+          scripts/build-audio.sh
+          scripts/build-installer.sh
+          scripts/build-dns.sh
+
+      - name: Metal bundle (reims-graphics.bundle)
+        if: steps.bundle.outputs.cache-hit != 'true'
+        run: |
+          scripts/gpu-sources.sh reims-vgpu
+          JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh bundle
+
+      - name: Upload iOS guest assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: ios-guest-assets
+          path: |
+            build/camera/ISP.mediacapture
+            build/guest-audio/iDroidAudio.driver
+            build/guest-installer/idroid-installd
+            build/guest-dns/idroid-dns
+            build/gpu/bundle/reims-graphics.bundle
+            build/gpu/bundle-watch/reims-graphics.bundle
+          if-no-files-found: error
+
+  android-native:
+    name: Android native (ikernel, reims-vgpu, Turnip + PanVK)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      RVG_COMMITTED_METALLIBS: 1
+      PANVK_REPO: ${{ inputs.panvk_repo || 'lifengqaq/mesa' }}
+      PANVK_TAG: ${{ inputs.panvk_tag || 'android-panvk-latest' }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Toolchains
+        run: |
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/29.0.14206865"
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            ninja-build cmake bison flex glslang-tools pkg-config python3-pip
+
       - uses: actions/cache@v6
         with:
           path: |
@@ -86,76 +122,48 @@ jobs:
             ~/.cargo/git
             work/src/reims-vgpu
             work/src/metal2vulkan
-          key: gpu2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
-          restore-keys: gpu2-
+          key: gpu2-linux-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**') }}
+          restore-keys: gpu2-linux-
 
-      # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
-      # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
-      # its notices changed. PanVK kbase + powerd are fetched separately below so driver updates
-      # in lifengqaq/mesa do not require rebuilding Turnip.
       - uses: actions/cache@v6
         id: driver
         with:
           path: build/gpu/driver
-          key: driver2-${{ hashFiles('gpu/sources.lock', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh') }}
-
-      # The Metal bundle is built from the same sources and this tree's gpu/bundle alone, with
-      # the Xcode this file names: kept whole, and not built where nothing of that changed.
-      - uses: actions/cache@v6
-        id: bundle
-        with:
-          path: |
-            build/gpu/bundle/reims-graphics.bundle
-            build/gpu/bundle-watch/reims-graphics.bundle
-          key: bundle2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
+          key: driver2-linux-${{ hashFiles('gpu/sources.lock', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh') }}
 
       - name: GPU sources
         run: |
-          # Working copies kept from another pin or other patches (restore-keys) get the patches
-          # applied anew in place, which leaves the files no patch changed their times. One that
-          # cannot be (kept from before the patches were a series, or a patch that does not
-          # apply) is cloned anew, beside the target directory, which keeps the dependencies' builds.
-          # A kept working copy that matches keeps its index's time: git's reads write it anew, and
-          # reims-vgpu's library is built again (its link, minutes) where the index is newer than
-          # its last build. The same HEAD is the same sources: gpu-sources.sh's commits are the
-          # same from any run.
           IDX=work/src/reims-vgpu/.git/index
           WAS=$(git -C work/src/reims-vgpu rev-parse -q --verify HEAD 2>/dev/null || true)
-          if [ -f $IDX ]; then touch -r $IDX "$RUNNER_TEMP/index-time"; fi
+          if [ -f "$IDX" ]; then touch -r "$IDX" "$RUNNER_TEMP/index-time"; fi
           if scripts/gpu-sources.sh; then
             if [ -f "$RUNNER_TEMP/index-time" ] && [ "$(git -C work/src/reims-vgpu rev-parse HEAD)" = "$WAS" ]; then
-              touch -r "$RUNNER_TEMP/index-time" $IDX
+              touch -r "$RUNNER_TEMP/index-time" "$IDX"
             fi
           else
             for d in work/src/reims-vgpu work/src/metal2vulkan; do
-              git -C $d status --short | head -20
-              git -C $d log --oneline -30 | cat || true
+              git -C "$d" status --short | head -20
+              git -C "$d" log --oneline -30 | cat || true
             done
             find work/src/reims-vgpu work/src/metal2vulkan -mindepth 1 -maxdepth 1 ! -name target -exec rm -rf {} +
             scripts/gpu-sources.sh
           fi
           cd work/src/reims-vgpu
-          rustup toolchain install   # the one its rust-toolchain.toml names
+          rustup toolchain install
           rustup target add aarch64-linux-android
 
       - name: ikernel
         run: scripts/build.sh
-      - name: Camera provider, speaker driver, IPA installer and DNS bridge (iOS)
-        run: |
-          scripts/build-camera.sh
-          scripts/build-audio.sh
-          scripts/build-installer.sh
-          scripts/build-dns.sh
-      - name: GPU library, Metal bundle, host
-        env:
-          BUNDLE: ${{ steps.bundle.outputs.cache-hit != 'true' && 'bundle' || '' }}
-        run: JOBS=$(sysctl -n hw.ncpu) scripts/build-gpu.sh lib $BUNDLE host
+
+      - name: GPU library and host
+        run: JOBS=$(nproc) scripts/build-gpu.sh lib host
+
       - name: Turnip and libadrenotools (gpu-host --driver)
         if: steps.driver.outputs.cache-hit != 'true'
         run: |
-          brew install meson bison flex glslang
-          python3 -m pip install --user --break-system-packages mako packaging pyyaml
-          PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
+          python3 -m pip install --user --break-system-packages 'meson>=1.5' mako packaging pyyaml
+          export PATH="$HOME/.local/bin:$PATH"
+          scripts/build-gpu.sh driver
           cp build/gpu/driver/LICENSES.txt build/gpu/driver/LICENSES.base.txt
 
       - name: Fetch and bundle PanVK kbase + panvk-kbase-powerd (Mali)
@@ -166,7 +174,7 @@ jobs:
           for f in libvulkan_panfrost.so libpanvk_powerd.so PANVK_NOTICES.txt SHA256SUMS.txt; do
             curl -fsSL -o "$PANVK_DIR/$f" "$BASE_URL/$f"
           done
-          (cd "$PANVK_DIR" && grep -E ' (libvulkan_panfrost\.so|libpanvk_powerd\.so|PANVK_NOTICES\.txt)$' SHA256SUMS.txt | shasum -a 256 -c -)
+          (cd "$PANVK_DIR" && grep -E ' (libvulkan_panfrost\.so|libpanvk_powerd\.so|PANVK_NOTICES\.txt)$' SHA256SUMS.txt | sha256sum -c -)
           cp "$PANVK_DIR/libvulkan_panfrost.so" build/gpu/driver/libvulkan_panfrost.so
           cp "$PANVK_DIR/libpanvk_powerd.so" build/gpu/driver/libpanvk_powerd.so
           if [ ! -f build/gpu/driver/LICENSES.base.txt ] && [ -f build/gpu/driver/LICENSES.txt ]; then
@@ -179,6 +187,62 @@ jobs:
             echo
           } > build/gpu/driver/LICENSES.txt
           ls -lh build/gpu/driver/
+
+      - name: Upload Android native assets
+        uses: actions/upload-artifact@v7
+        with:
+          name: android-native-assets
+          path: |
+            build/android/ikernel
+            build/gpu/host
+            build/gpu/driver
+          if-no-files-found: error
+
+  build:
+    name: Assemble APK
+    needs: [ios-guest, android-native]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0   # all of the history and its tags: the app's version (scripts/build-apk.sh)
+
+      - name: Toolchains
+        run: |
+          echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
+          test -d "$ANDROID_HOME/ndk/29.0.14206865"
+          test -f "$ANDROID_HOME/platforms/android-36/android.jar"
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: tools/fwprep/go.mod
+          cache-dependency-path: tools/fwprep/go.sum
+
+      - name: Download iOS guest assets
+        uses: actions/download-artifact@v8
+        with:
+          name: ios-guest-assets
+          path: build
+
+      - name: Download Android native assets
+        uses: actions/download-artifact@v8
+        with:
+          name: android-native-assets
+          path: build
+
+      - name: Restore executable permissions on downloaded binaries
+        run: |
+          chmod +x build/android/ikernel \
+            build/gpu/host/bin/gpu-host \
+            build/gpu/host/bin/reims-vgpu-compile \
+            build/gpu/driver/libpanvk_powerd.so \
+            build/camera/ISP.mediacapture \
+            build/guest-audio/iDroidAudio.driver/iDroidAudio \
+            build/gpu/bundle/reims-graphics.bundle/reims-graphics \
+            build/gpu/bundle-watch/reims-graphics.bundle/reims-graphics \
+            build/guest-installer/idroid-installd \
+            build/guest-dns/idroid-dns
 
       - name: Signing key
         env:
@@ -206,7 +270,7 @@ jobs:
           unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_freedreno.so'
           unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_panfrost.so'
           unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libpanvk_powerd.so'
-          (cd out && shasum -a 256 "$NAME.apk" | tee "$NAME.apk.sha256")
+          (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
 
       - uses: actions/upload-artifact@v7
