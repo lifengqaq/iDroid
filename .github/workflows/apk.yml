@@ -264,13 +264,13 @@ jobs:
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
           if ! git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
-            export VERSION_NAME="0.0-panvk-$(git rev-parse --short HEAD)"
+            export VERSION_NAME="0.0-panvk-$(git rev-parse --short HEAD)-r${GITHUB_RUN_NUMBER}"
           fi
           scripts/build-apk.sh | tee build/apk.log
           # Every part is in it: build-apk.sh only warns about a missing one.
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
-          [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
+          [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)-r${GITHUB_RUN_NUMBER}
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
           echo "=== Verify APK signature ==="
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
