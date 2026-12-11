@@ -1,7 +1,8 @@
-# Builds the Android app with every part (ikernel, fwprep, the GPU path, the speaker's driver,
-# the IPA installer and DNS bridge) on a Mac, as scripts/build-*.sh do by hand, and keeps it as the run's
-# artifact. A tag v* also puts it on that tag's release: a release made here is the latest at
-# once (not a pre-release), which the app's check for new versions offers (UpdateCheck.java).
+# Builds the Android app with every part (ikernel, fwprep, the GPU path, Turnip + PanVK kbase
+# drivers, panvk-kbase-powerd, the speaker's driver, the IPA installer and DNS bridge) on a Mac,
+# as scripts/build-*.sh do by hand, and keeps it as the run's artifact. A tag v* also puts it on
+# that tag's release: a release made here is the latest at once (not a pre-release), which the
+# app's check for new versions offers (UpdateCheck.java).
 #
 # Signing: the repository secret ANDROID_KEYSTORE (build/debug.keystore, base64) signs with the
 # project's key, so a build installs over the last one. Without it (pull requests from forks)
@@ -10,12 +11,21 @@ name: APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, feat/android-panvk-kbase]
     tags: ['v*']
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   pull_request:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
+    inputs:
+      panvk_repo:
+        description: "GitHub repo publishing Android PanVK kbase release assets"
+        required: false
+        default: "lifengqaq/mesa"
+      panvk_tag:
+        description: "Release tag for Android PanVK kbase assets"
+        required: false
+        default: "android-panvk-latest"
 
 # A pull request's newer push ends its older run. A run on main or a tag goes to its end: it is
 # the one whose kept builds (the caches below) every pull request reads, and ended early it keeps
@@ -29,15 +39,16 @@ permissions:
 
 jobs:
   build:
-    runs-on: xcode-27
+    runs-on: macos-26
     timeout-minutes: 120
     env:
-      DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
       # The library takes the metallibs committed in reims-vgpu's working copy, as a Linux host
       # does, not ones this runner's Xcode compiles: its build script then watches nothing of
       # Xcode's, whose paths and times differ from runner to runner, and a kept target directory
       # stays fresh (gpu/README.md).
       RVG_COMMITTED_METALLIBS: 1
+      PANVK_REPO: ${{ inputs.panvk_repo || 'lifengqaq/mesa' }}
+      PANVK_TAG: ${{ inputs.panvk_tag || 'android-panvk-latest' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -45,10 +56,17 @@ jobs:
 
       - name: Toolchains
         run: |
+          if [ -d /Applications/Xcode_27.2.app/Contents/Developer ]; then
+            echo "DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer" >> "$GITHUB_ENV"
+            export DEVELOPER_DIR=/Applications/Xcode_27.2.app/Contents/Developer
+          fi
+          SDK_VER=$(xcrun --sdk iphoneos --show-sdk-version)
+          echo "iPhoneOS SDK: $SDK_VER"
+          echo "IOS_MIN=$SDK_VER" >> "$GITHUB_ENV"
+          echo "WATCHOS_MIN=$SDK_VER" >> "$GITHUB_ENV"
           echo "ANDROID_NDK=$ANDROID_HOME/ndk/29.0.14206865" >> "$GITHUB_ENV"
           test -d "$ANDROID_HOME/ndk/29.0.14206865"
           test -f "$ANDROID_HOME/platforms/android-36/android.jar"
-          xcrun --sdk iphoneos --show-sdk-version
 
       - uses: actions/setup-go@v7
         with:
@@ -73,12 +91,13 @@ jobs:
 
       # Turnip and what loads it (scripts/build-gpu.sh driver), built from the pinned Mesa and
       # libadrenotools: kept, and not built again where neither the pins, the shim nor what writes
-      # its notices changed.
+      # its notices changed. PanVK kbase + powerd are fetched separately below so driver updates
+      # in lifengqaq/mesa do not require rebuilding Turnip.
       - uses: actions/cache@v6
         id: driver
         with:
           path: build/gpu/driver
-          key: driver-${{ hashFiles('gpu/sources.lock', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh', '.github/workflows/apk.yml') }}
+          key: driver2-${{ hashFiles('gpu/sources.lock', 'scripts/build-gpu.sh', 'scripts/source-terms.py', 'gpu/host/vulkan_shim.*', 'gpu/env.sh') }}
 
       # The Metal bundle is built from the same sources and this tree's gpu/bundle alone, with
       # the Xcode this file names: kept whole, and not built where nothing of that changed.
@@ -88,7 +107,7 @@ jobs:
           path: |
             build/gpu/bundle/reims-graphics.bundle
             build/gpu/bundle-watch/reims-graphics.bundle
-          key: bundle-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
+          key: bundle2-${{ hashFiles('gpu/sources.lock', 'gpu/patches/**', 'gpu/bundle/**', 'gpu/env.sh', 'scripts/build-gpu.sh', '.github/workflows/apk.yml') }}
 
       - name: GPU sources
         run: |
@@ -137,6 +156,29 @@ jobs:
           brew install meson bison flex glslang
           python3 -m pip install --user --break-system-packages mako packaging pyyaml
           PATH="$(brew --prefix bison)/bin:$(brew --prefix flex)/bin:$PATH" scripts/build-gpu.sh driver
+          cp build/gpu/driver/LICENSES.txt build/gpu/driver/LICENSES.base.txt
+
+      - name: Fetch and bundle PanVK kbase + panvk-kbase-powerd (Mali)
+        run: |
+          BASE_URL="https://github.com/${PANVK_REPO}/releases/download/${PANVK_TAG}"
+          PANVK_DIR="$RUNNER_TEMP/panvk"
+          mkdir -p "$PANVK_DIR" build/gpu/driver
+          for f in libvulkan_panfrost.so libpanvk_powerd.so PANVK_NOTICES.txt SHA256SUMS.txt; do
+            curl -fsSL -o "$PANVK_DIR/$f" "$BASE_URL/$f"
+          done
+          (cd "$PANVK_DIR" && grep -E ' (libvulkan_panfrost\.so|libpanvk_powerd\.so|PANVK_NOTICES\.txt)$' SHA256SUMS.txt | shasum -a 256 -c -)
+          cp "$PANVK_DIR/libvulkan_panfrost.so" build/gpu/driver/libvulkan_panfrost.so
+          cp "$PANVK_DIR/libpanvk_powerd.so" build/gpu/driver/libpanvk_powerd.so
+          if [ ! -f build/gpu/driver/LICENSES.base.txt ] && [ -f build/gpu/driver/LICENSES.txt ]; then
+            cp build/gpu/driver/LICENSES.txt build/gpu/driver/LICENSES.base.txt
+          fi
+          {
+            [ -f build/gpu/driver/LICENSES.base.txt ] && cat build/gpu/driver/LICENSES.base.txt
+            echo "== PanVK kbase (libvulkan_panfrost.so + libpanvk_powerd.so)"
+            cat "$PANVK_DIR/PANVK_NOTICES.txt"
+            echo
+          } > build/gpu/driver/LICENSES.txt
+          ls -lh build/gpu/driver/
 
       - name: Signing key
         env:
@@ -159,6 +201,11 @@ jobs:
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
+          echo "=== Verify bundled GPU drivers in APK ==="
+          unzip -l "out/$NAME.apk" | grep -E 'libvulkan_|libpanvk_powerd|libidroid_vulkan|libmain_hook'
+          unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_freedreno.so'
+          unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_panfrost.so'
+          unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libpanvk_powerd.so'
           (cd out && shasum -a 256 "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
 

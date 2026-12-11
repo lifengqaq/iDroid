@@ -152,6 +152,18 @@ public final class SettingsActivity extends Activity {
                     getString(on ? R.string.settings_watch_charger_on : R.string.settings_watch_charger_off),
                     v -> { BatteryLink.setWatchOnCharger(this, !on); go(Page.MAIN); });
         }
+        g = group(getString(R.string.settings_gpu));
+        row(g, getString(R.string.settings_gpu_driver), gpuModeLabel(Gpu.mode(this)), v -> chooseGpuMode());
+        if (Gpu.carriesPowerd(this)) {
+            boolean powerdOn = Gpu.rootPowerdEnabled(this);
+            row(g, getString(R.string.settings_panvk_powerd),
+                    getString(powerdOn ? R.string.settings_panvk_powerd_on : R.string.settings_panvk_powerd_off),
+                    v -> toggleRootPowerd(!powerdOn));
+            if (powerdOn) {
+                row(g, getString(R.string.settings_panvk_profile),
+                        powerProfileLabel(Gpu.powerProfile(this)), v -> choosePowerProfile());
+            }
+        }
         g = group(null);
         row(g, getString(R.string.settings_feedback), getString(R.string.settings_feedback_detail), v -> feedback());
         logsDetail = row(g, getString(R.string.settings_logs), getString(R.string.settings_logs_detail), v -> shareLogs());
@@ -228,6 +240,8 @@ public final class SettingsActivity extends Activity {
                 v -> UpdateCheck.open(this, "https://github.com/steelbrain/reims-vgpu"));
         row(g, "metal2vulkan", "GPL-2.0-or-later OR LGPL-3.0-or-later",
                 v -> UpdateCheck.open(this, "https://github.com/steelbrain/metal2vulkan"));
+        row(g, "Mesa (Turnip / PanVK kbase)", "MIT",
+                v -> UpdateCheck.open(this, "https://github.com/lifengqaq/mesa"));
         row(g, "go-apfs", "Apache-2.0", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-apfs"));
         row(g, "lzfse-cgo (LZFSE)", "MIT, BSD-3-Clause", v -> UpdateCheck.open(this, "https://github.com/blacktop/lzfse-cgo"));
         row(g, "go-plist", "BSD", v -> UpdateCheck.open(this, "https://github.com/blacktop/go-plist"));
@@ -293,6 +307,85 @@ public final class SettingsActivity extends Activity {
             }
             if (newer != null) UpdateCheck.offer(this, newer, false);
         });
+    }
+
+    private String gpuModeLabel(Gpu.Mode m) {
+        switch (m) {
+            case PANVK: return getString(R.string.settings_gpu_driver_panvk);
+            case TURNIP: return getString(R.string.settings_gpu_driver_turnip);
+            case SYSTEM: return getString(R.string.settings_gpu_driver_system);
+            default: return getString(R.string.settings_gpu_driver_auto);
+        }
+    }
+
+    private void chooseGpuMode() {
+        final Gpu.Mode[] modes = Gpu.Mode.values();
+        String[] labels = new String[modes.length];
+        int checked = 0;
+        Gpu.Mode cur = Gpu.mode(this);
+        for (int i = 0; i < modes.length; i++) {
+            labels[i] = gpuModeLabel(modes[i]);
+            if (modes[i] == cur) checked = i;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_gpu_driver)
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    Gpu.setMode(this, modes[which]);
+                    dialog.dismiss();
+                    android.widget.Toast.makeText(this, R.string.settings_gpu_restart_hint,
+                            android.widget.Toast.LENGTH_SHORT).show();
+                    go(Page.MAIN);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
+    }
+
+    private String powerProfileLabel(Gpu.PowerProfile p) {
+        switch (p) {
+            case BALANCED: return getString(R.string.settings_panvk_profile_balanced);
+            case MAX: return getString(R.string.settings_panvk_profile_max);
+            default: return getString(R.string.settings_panvk_profile_auto);
+        }
+    }
+
+    private void toggleRootPowerd(boolean enable) {
+        Gpu.setRootPowerdEnabled(this, enable);
+        go(Page.MAIN);
+        if (!enable) return;
+        final android.content.Context app = getApplicationContext();
+        new Thread(() -> {
+            boolean ok = Gpu.startRootPowerd(app);
+            runOnUiThread(() -> {
+                if (isFinishing() || isDestroyed()) return;
+                if (!ok) {
+                    Gpu.setRootPowerdEnabled(app, false);
+                    go(Page.MAIN);
+                }
+                android.widget.Toast.makeText(this,
+                        ok ? R.string.settings_panvk_powerd_started : R.string.settings_panvk_powerd_failed,
+                        android.widget.Toast.LENGTH_LONG).show();
+            });
+        }, "panvk-powerd").start();
+    }
+
+    private void choosePowerProfile() {
+        final Gpu.PowerProfile[] profiles = Gpu.PowerProfile.values();
+        String[] labels = new String[profiles.length];
+        int checked = 0;
+        Gpu.PowerProfile cur = Gpu.powerProfile(this);
+        for (int i = 0; i < profiles.length; i++) {
+            labels[i] = powerProfileLabel(profiles[i]);
+            if (profiles[i] == cur) checked = i;
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(R.string.settings_panvk_profile)
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    Gpu.setPowerProfile(this, profiles[which]);
+                    dialog.dismiss();
+                    go(Page.MAIN);
+                })
+                .setNegativeButton(android.R.string.cancel, null)
+                .show();
     }
 
     /** The logs in an archive (LogShare), made on a thread of its own, then the share sheet. */

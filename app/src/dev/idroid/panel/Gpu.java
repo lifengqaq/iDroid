@@ -3,6 +3,7 @@
 package dev.idroid.panel;
 
 import android.content.Context;
+import android.content.SharedPreferences;
 import android.hardware.display.DisplayManager;
 import android.util.Log;
 import android.view.Display;
@@ -42,15 +43,150 @@ final class Gpu {
     private Gpu() { }
 
     /**
-     * Mesa's Turnip and what loads it (scripts/build-gpu.sh driver; gpu/README.md), where the
-     * package carries them: the driver the host takes, through libidroid_vulkan.so and
-     * libadrenotools (gpu-host --driver), where the device's own is below metal2vulkan's floor,
-     * as Qualcomm's for the Adreno 740 is (no shaderInt64).
+     * Bundled Mesa Vulkan drivers (Turnip for Adreno, PanVK mali_kbase for Mali) and what loads
+     * them (scripts/build-gpu.sh driver; gpu/README.md), through libidroid_vulkan.so and
+     * libadrenotools (gpu-host --driver).
      */
     static final String TURNIP = "libvulkan_freedreno.so";
+    static final String PANVK = "libvulkan_panfrost.so";
+    static final String POWERD = "libpanvk_powerd.so";
     private static final String SHIM = "libidroid_vulkan.so";
-    /** Beside the root: the driver the last host that took a device had, "turnip" or "system". */
+    /** Beside the root: the driver the last host that took a device had ("system", "turnip", "panvk"). */
     private static final String DRIVER = "gpu-driver";
+    private static final String PREFS = "gpu";
+    private static final String PREF_MODE = "mode";
+    private static final String PREF_ROOT_POWERD = "panvk_root_powerd";
+    private static final String PREF_POWER_PROFILE = "panvk_power_profile";
+
+    enum Driver {
+        SYSTEM("system", null, "the device's driver"),
+        PANVK("panvk", Gpu.PANVK, "PanVK (Mali kbase)"),
+        TURNIP("turnip", Gpu.TURNIP, "Turnip");
+
+        final String id;
+        final String library;
+        final String label;
+
+        Driver(String id, String library, String label) {
+            this.id = id;
+            this.library = library;
+            this.label = label;
+        }
+
+        static Driver byId(String id) {
+            for (Driver d : values()) if (d.id.equals(id)) return d;
+            return null;
+        }
+    }
+
+    enum Mode {
+        AUTO("auto"),
+        PANVK("panvk"),
+        TURNIP("turnip"),
+        SYSTEM("system");
+
+        final String id;
+
+        Mode(String id) {
+            this.id = id;
+        }
+
+        static Mode byId(String id) {
+            for (Mode m : values()) if (m.id.equals(id)) return m;
+            return AUTO;
+        }
+    }
+
+    enum PowerProfile {
+        AUTO("auto"),
+        BALANCED("balanced"),
+        MAX("max");
+
+        final String id;
+
+        PowerProfile(String id) {
+            this.id = id;
+        }
+
+        static PowerProfile byId(String id) {
+            for (PowerProfile p : values()) if (p.id.equals(id)) return p;
+            return AUTO;
+        }
+    }
+
+    private static SharedPreferences prefs(Context c) {
+        return c.getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+    }
+
+    static Mode mode(Context c) {
+        return Mode.byId(prefs(c).getString(PREF_MODE, Mode.AUTO.id));
+    }
+
+    static void setMode(Context c, Mode m) {
+        prefs(c).edit().putString(PREF_MODE, m.id).apply();
+        // Clear remembered driver across devices so the next boot/probe obeys the new mode.
+        for (Device d : Device.values())
+            new File(d.home(c), DRIVER).delete();
+    }
+
+    static boolean rootPowerdEnabled(Context c) {
+        return prefs(c).getBoolean(PREF_ROOT_POWERD, false);
+    }
+
+    static void setRootPowerdEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(PREF_ROOT_POWERD, enabled).apply();
+    }
+
+    static PowerProfile powerProfile(Context c) {
+        return PowerProfile.byId(prefs(c).getString(PREF_POWER_PROFILE, PowerProfile.AUTO.id));
+    }
+
+    static void setPowerProfile(Context c, PowerProfile p) {
+        prefs(c).edit().putString(PREF_POWER_PROFILE, p.id).apply();
+    }
+
+    static boolean carries(Context c, Driver d) {
+        if (d == Driver.SYSTEM) return true;
+        File libs = new File(c.getApplicationInfo().nativeLibraryDir);
+        return new File(libs, d.library).exists() && new File(libs, SHIM).exists();
+    }
+
+    static boolean carriesPowerd(Context c) {
+        return new File(c.getApplicationInfo().nativeLibraryDir, POWERD).exists();
+    }
+
+    /**
+     * Starts panvk-kbase-powerd as root so MediaTek GPU/DDR DVFS scales continuously under PanVK.
+     * The daemon binds abstract socket @panvk-kbase-powerd as a single-instance lock, detaches,
+     * and exits 0 immediately if newly started or already running.
+     */
+    static boolean startRootPowerd(Context c) {
+        File bin = new File(c.getApplicationInfo().nativeLibraryDir, POWERD);
+        if (!bin.exists()) return false;
+        int uid = android.os.Process.myUid();
+        String quoted = "'" + bin.getPath().replace("'", "'\\''") + "'";
+        try {
+            Process p = new ProcessBuilder("su", "-c", quoted + " --allow-uid " + uid)
+                    .redirectErrorStream(true)
+                    .start();
+            boolean finished = p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS);
+            if (!finished) {
+                p.destroyForcibly();
+                Log.w(TAG, "panvk-kbase-powerd via su timed out");
+                return false;
+            }
+            int code = p.exitValue();
+            if (code == 0) {
+                Log.i(TAG, "panvk-kbase-powerd ready (root)");
+                return true;
+            }
+            Log.w(TAG, "panvk-kbase-powerd via su exited with " + code);
+            return false;
+        } catch (IOException | InterruptedException e) {
+            Log.w(TAG, "cannot start panvk-kbase-powerd via su", e);
+            return false;
+        }
+    }
 
     /**
      * Starts the host and returns ikernel's options for a boot that draws with it; none
@@ -78,8 +214,9 @@ final class Gpu {
             boolean watch = Device.current(c) == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, home)) {
+            for (Driver drv : drivers(c, home)) {
                 boolean small = pass == 1;
+                if (drv == Driver.PANVK && rootPowerdEnabled(c)) startRootPowerd(c);
                 // The frames go to this app's window through the relay the package carries for a
                 // host of another user (the development boot's): for this one it only connects.
                 // For debugging, a file gpu-host.args beside the root, one argument a line: the
@@ -87,7 +224,7 @@ final class Gpu {
                 // the driver's, so that they can change them.
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+                cmd.addAll(driver(c, drv));
                 List<String> flags = Kernel.lines(new File(home, "gpu-host.args"));
                 if (flags.isEmpty()) cmd.add("-v"); else cmd.addAll(flags);
                 // The pictures are the guest's panel (--mode): the app lays the panel out by
@@ -103,15 +240,15 @@ final class Gpu {
                 Process p = launch(cmd, dir, log, small);
                 // It listens once it has its device: a moment where there is one.
                 if (listens(p, log, from, SOCKET)) {
-                    Log.i(TAG, "the GPU's host is up (" + (turnip ? "Turnip" : "the device's driver")
+                    Log.i(TAG, "the GPU's host is up (" + drv.label
                             + (small ? ", for the apps alone" : "") + ")");
-                    remember(c, home, turnip);
+                    remember(c, home, drv);
                     List<String> o = options(c, home);
                     if (small) Collections.addAll(o, "--gpu-not", "backboardd");
                     return o;
                 }
                 boolean ended = end(p);
-                Log.w(TAG, "the GPU's host did not start with " + (turnip ? "Turnip" : "the device's driver"));
+                Log.w(TAG, "the GPU's host did not start with " + drv.label);
                 // One that has not ended may still hold the socket: no other is tried.
                 if (!ended) { stuck = true; break; }
             }
@@ -142,17 +279,18 @@ final class Gpu {
             boolean watch = Device.current(c) == Device.WATCH;
             boolean stuck = false;
             for (int pass = 0; pass < (watch ? 2 : 1) && !stuck; pass++)
-            for (boolean turnip : drivers(c, null)) {
+            for (Driver drv : drivers(c, null)) {
+                if (drv == Driver.PANVK && rootPowerdEnabled(c)) startRootPowerd(c);
                 List<String> cmd = new ArrayList<>();
                 cmd.add(host.getPath());
-                cmd.addAll(driver(c, turnip));
+                cmd.addAll(driver(c, drv));
                 Collections.addAll(cmd, "-v", SOCKET + "-probe");
                 long from = log.length();
                 Process p = launch(cmd, dir, log, pass == 1);
                 boolean up = listens(p, log, from, SOCKET + "-probe");
                 boolean ended = end(p);
                 if (up) {
-                    remember(c, home, turnip);
+                    remember(c, home, drv);
                     return pass == 1 ? Probe.APPS : Probe.YES;
                 }
                 if (!ended) { stuck = true; break; }
@@ -165,44 +303,83 @@ final class Gpu {
     }
 
     /**
-     * The drivers to try, in order: false for the device's own, true for Turnip. Turnip only
-     * where the package carries it; first where the last host that took a device had it, with
-     * this package and this system (`home`'s record, stamped: an update of either can change
-     * which driver takes the device, the device's own first again then; none given: the device's
-     * own first).
+     * The drivers to try, in order. An explicit Mode tries only that driver (falling back to
+     * SYSTEM if the package does not carry it). AUTO prefers PanVK on Mali (/dev/mali0) with
+     * system fallback, keeps system-first then Turnip on Adreno (/dev/kgsl-3d0), and promotes
+     * whichever driver succeeded last time with the same package and system stamp.
      */
-    private static List<Boolean> drivers(Context c, File home) {
-        File libs = new File(c.getApplicationInfo().nativeLibraryDir);
-        boolean carried = new File(libs, TURNIP).exists() && new File(libs, SHIM).exists();
-        boolean last = carried && home != null
-                && Kernel.lines(new File(home, DRIVER)).equals(java.util.Arrays.asList("turnip", stamp(c)));
-        List<Boolean> order = new ArrayList<>();
-        order.add(last);
-        if (carried) order.add(!last);
+    private static List<Driver> drivers(Context c, File home) {
+        Mode m = mode(c);
+        List<Driver> order = new ArrayList<>();
+        if (m == Mode.PANVK) {
+            order.add(carries(c, Driver.PANVK) ? Driver.PANVK : Driver.SYSTEM);
+            return order;
+        }
+        if (m == Mode.TURNIP) {
+            order.add(carries(c, Driver.TURNIP) ? Driver.TURNIP : Driver.SYSTEM);
+            return order;
+        }
+        if (m == Mode.SYSTEM) {
+            order.add(Driver.SYSTEM);
+            return order;
+        }
+
+        boolean hasMali = new File("/dev/mali0").exists();
+        boolean hasAdreno = new File("/dev/kgsl-3d0").exists();
+        if (hasMali && !hasAdreno) {
+            if (carries(c, Driver.PANVK)) order.add(Driver.PANVK);
+            order.add(Driver.SYSTEM);
+        } else if (hasAdreno) {
+            order.add(Driver.SYSTEM);
+            if (carries(c, Driver.TURNIP)) order.add(Driver.TURNIP);
+        } else {
+            order.add(Driver.SYSTEM);
+            if (carries(c, Driver.PANVK)) order.add(Driver.PANVK);
+            if (carries(c, Driver.TURNIP)) order.add(Driver.TURNIP);
+        }
+
+        if (home != null) {
+            List<String> lines = Kernel.lines(new File(home, DRIVER));
+            if (lines.size() == 2 && stamp(c).equals(lines.get(1))) {
+                Driver last = Driver.byId(lines.get(0));
+                if (last != null && order.remove(last)) order.add(0, last);
+            }
+        }
         return order;
     }
 
     /**
-     * The host's options for a driver: none for the device's own; for Turnip, --driver, and
-     * Turnip's buffers uncompressed (TU_DEBUG=noubwc). What Turnip writes UBWC-compressed the
-     * system's driver reads right only where both set TP_UBWC_FLAG_HINT alike, which the app
-     * cannot read: where they differ (Mesa leaves it off for the Adreno 740, the system drivers of
-     * recent firmware set it) SurfaceFlinger shows diamond-shaped black dots, worst while it
-     * composites another app's window over this one on the GPU. Uncompressed, nothing depends on
-     * the hint. gpu-host.args, after these, can turn compression back on where the firmware's
-     * hint is known (docs/gpu/adreno-740-turnip.md).
+     * The host's options for a driver: none for the device's own; for Turnip, --driver with
+     * TU_DEBUG=noubwc; for PanVK (Mali kbase), --driver with libvulkan_panfrost.so and kbase
+     * device selection plus optional power profile for panvk-kbase-powerd.
      */
-    private static List<String> driver(Context c, boolean turnip) {
+    private static List<String> driver(Context c, Driver drv) {
         List<String> o = new ArrayList<>();
-        if (!turnip) return o;
-        Collections.addAll(o, "--env", "TU_DEBUG=noubwc", "--driver", c.getApplicationInfo().nativeLibraryDir);
+        if (drv == Driver.SYSTEM) return o;
+        String libs = c.getApplicationInfo().nativeLibraryDir;
+        if (drv == Driver.TURNIP) {
+            Collections.addAll(o,
+                    "--env", "TU_DEBUG=noubwc",
+                    "--env", "IDROID_VULKAN_DRIVER_NAME=" + TURNIP,
+                    "--driver", libs);
+            return o;
+        }
+        Collections.addAll(o,
+                "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
+                "--env", "PANVK_KBASE_DEVICE=/dev/mali0",
+                "--env", "PAN_KMOD_RESTRICT_TO_BACKENDS=kbase",
+                "--env", "PANVK_KBASE_MTK_PROFILE=" + powerProfile(c).id);
+        if (rootPowerdEnabled(c)) {
+            Collections.addAll(o, "--env", "PANVK_KBASE_MTK_BOOST=1");
+        }
+        Collections.addAll(o, "--driver", libs);
         return o;
     }
 
     /** Records the driver that took the device, with this package's and this system's stamp. */
-    private static void remember(Context c, File home, boolean turnip) {
+    private static void remember(Context c, File home, Driver drv) {
         if (home == null) return;
-        String record = (turnip ? "turnip" : "system") + "\n" + stamp(c) + "\n";
+        String record = drv.id + "\n" + stamp(c) + "\n";
         try (OutputStream out = new FileOutputStream(new File(home, DRIVER))) {
             out.write(record.getBytes(java.nio.charset.StandardCharsets.UTF_8));
         } catch (IOException e) {
