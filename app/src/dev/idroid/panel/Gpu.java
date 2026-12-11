@@ -366,6 +366,7 @@ final class Gpu {
         }
         Collections.addAll(o,
                 "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
+                "--env", "IDROID_DISPLAY_LINEAR=1",
                 "--env", "PANVK_KBASE_DEVICE=/dev/mali0",
                 "--env", "PAN_KMOD_RESTRICT_TO_BACKENDS=kbase",
                 "--env", "PANVK_KBASE_MTK_PROFILE=" + powerProfile(c).id);
