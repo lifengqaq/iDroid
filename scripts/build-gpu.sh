@@ -52,9 +52,12 @@ build_bundle() {
     local SRC=$RVG/guest/bundle OUT=$GPU_OUT/bundle COMPAT=$REPO/gpu/bundle/compat
     local SDK MIN=${IOS_MIN:-27.0} JOBS=${JOBS:-10} OBJ=$GPU_OUT/bundle/obj
     SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+    (cd "$REPO" && . scripts/ios-sdk-compat.sh)
+    local COMPAT_INC=""
+    [ -d "$REPO/build/ios-compat-inc" ] && COMPAT_INC="-I $REPO/build/ios-compat-inc"
     mkdir -p "$OBJ"
     local COMMON="-arch arm64e -isysroot $SDK -miphoneos-version-min=$MIN -std=c++17 -Os -Wall -Wextra -Werror \
-      -Wno-unused-parameter -I $COMPAT -I $SRC/src -I $RVG/crates/reims-vgpu-graphics/include"
+      -Wno-unused-parameter -I $COMPAT $COMPAT_INC -I $SRC/src -I $RVG/crates/reims-vgpu-graphics/include"
     local OBJC="-fobjc-arc -Wno-unguarded-availability-new -Wno-deprecated-declarations \
       -Wno-objc-protocol-method-implementation -include $COMPAT/RgfxIOSPrefix.h \
       -Wno-protocol -Wno-incomplete-implementation -Wno-objc-protocol-property-synthesis"
