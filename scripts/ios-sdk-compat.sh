@@ -49,6 +49,20 @@ if [ ! -f "$_IOS_SDK/System/Library/Frameworks/CoreFoundation.framework/Headers/
     done
 fi
 
+if [ ! -f "$_IOS_SDK/usr/include/net/route.h" ]; then
+    ios_compat_link_missing \
+        "$_MAC_SDK/usr/include/net" \
+        "$_IOS_SDK/usr/include/net" \
+        "$_COMPAT_DIR/net"
+fi
+
+if [ ! -f "$_IOS_SDK/System/Library/Frameworks/SystemConfiguration.framework/Headers/SCDynamicStore.h" ]; then
+    ios_compat_link_missing \
+        "$_MAC_SDK/System/Library/Frameworks/SystemConfiguration.framework/Headers" \
+        "$_IOS_SDK/System/Library/Frameworks/SystemConfiguration.framework/Headers" \
+        "$_COMPAT_DIR/SystemConfiguration"
+fi
+
 if [ ! -f "$_IOS_SDK/usr/include/xpc/xpc.h" ]; then
     ios_compat_link_missing \
         "$_MAC_SDK/usr/include/xpc" \
