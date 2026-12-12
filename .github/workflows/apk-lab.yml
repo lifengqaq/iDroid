@@ -1,0 +1,17 @@
+name: iDroid Lab APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feat/android-panvk-kbase]
+    paths: ['.github/workflows/apk-lab.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  lab:
+    uses: ./.github/workflows/apk.yml
+    with:
+      lab: true
+    secrets: inherit

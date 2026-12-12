@@ -24,8 +24,38 @@ if [ -z "$VERSION_CODE" ]; then
   [ -n "$VERSION_CODE" ] || { VERSION_CODE=1; echo "build-apk.sh: no git history: version code 1"; }
 fi
 rm -rf "$O" && mkdir -p "$O/classes" "$O/dex" "$O/gen"
-"$BT/aapt2" compile --dir app/res -o "$O/res.zip"
-"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest app/AndroidManifest.xml --java "$O/gen" \
+APP_ID=dev.idroid.panel
+PANEL_PORT=27042
+DISPLAY_LINK=idroid-display
+MANIFEST=app/AndroidManifest.xml
+RES=app/res
+if [ "${IDROID_LAB:-false}" = true ]; then
+  APP_ID=dev.idroid.panel.lab
+  PANEL_PORT=27142
+  DISPLAY_LINK=idroid-display-lab
+  MANIFEST="$O/AndroidManifest.xml"
+  RES="$O/res"
+  sed -e "s/dev\.idroid\.panel/$APP_ID/g" \
+      -e 's/android:name="\./android:name="dev.idroid.panel./g' \
+      -e 's/android:label="iDroid"/android:label="iDroid Lab"/' app/AndroidManifest.xml > "$MANIFEST"
+  cp -R app/res "$RES"
+  sed "s/android:targetPackage=\"dev\.idroid\.panel\"/android:targetPackage=\"$APP_ID\"/" \
+    app/res/xml/shortcuts.xml > "$RES/xml/shortcuts.xml"
+  for locale in values values-zh; do
+    sed -E 's@(<string name="(ipa_target|settings_title|running_title)">)@\1iDroid Lab · @' \
+      "app/res/$locale/strings.xml" > "$RES/$locale/strings.xml"
+  done
+fi
+cat > "$O/gen/BuildConfig.java" <<EOF
+package dev.idroid.panel;
+final class BuildConfig {
+    static final String APPLICATION_ID = "$APP_ID";
+    static final int PANEL_PORT = $PANEL_PORT;
+}
+EOF
+"$BT/aapt2" compile --dir "$RES" -o "$O/res.zip"
+"$BT/aapt2" link --debug-mode -o "$O/base.apk" -I "$JAR" --manifest "$MANIFEST" --java "$O/gen" \
+  --custom-package dev.idroid.panel \
   --version-code "$VERSION_CODE" --version-name "$VERSION_NAME" "$O/res.zip"
 javac --release 8 -Xlint:-options -cp "$JAR" -d "$O/classes" $(find app/src "$O/gen" -name '*.java')
 "$BT/d8" --lib "$JAR" --min-api 26 --output "$O/dex" $(find "$O/classes" -name '*.class')
@@ -36,9 +66,9 @@ cp build/android/ikernel "$O/lib/arm64-v8a/libikernel.so"
 # runs as the app's (tools/display-relay.c), a program named as a library so that it is unpacked.
 NDK="${ANDROID_NDK:-$SDK/ndk/29.0.14206865}"
 CC="$NDK/toolchains/llvm/prebuilt/$(ls "$NDK/toolchains/llvm/prebuilt" | head -1)/bin/aarch64-linux-android29-clang"
-"$CC" -O2 -Wall -Wextra -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c \
+"$CC" -O2 -Wall -Wextra -DIDROID_DISPLAY_LINK_NAME=\"$DISPLAY_LINK\" -shared -fPIC -o "$O/lib/arm64-v8a/libidroidpanel.so" app/jni/display.c \
   -landroid -lnativewindow -llog -ldl
-"$CC" -O2 -Wall -Wextra -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
+"$CC" -O2 -Wall -Wextra -DIDROID_DISPLAY_LINK_NAME=\"$DISPLAY_LINK\" -fPIE -pie -o "$O/lib/arm64-v8a/libidroidrelay.so" tools/display-relay.c
 (cd "$O" && zip -q base.apk lib/arm64-v8a/libikernel.so lib/arm64-v8a/libidroidpanel.so lib/arm64-v8a/libidroidrelay.so)
 # Hardware rendering, where it is built (scripts/build-gpu.sh; gpu/README.md): the GPU's
 # host, its library and the library's compile helper, programs named as libraries like

@@ -32,7 +32,9 @@ import java.util.zip.ZipFile;
 final class Gpu {
     private static final String TAG = "iDroid";
     /** The host's socket, in the abstract namespace: this app's processes alone may connect. */
-    private static final String SOCKET = "@dev.idroid.panel.gpu";
+    private static final String SOCKET = "@" + BuildConfig.APPLICATION_ID + ".gpu";
+    private static final String POWERD_ENV = "PANVK_KBASE_POWERD_SOCKET=" +
+            (BuildConfig.APPLICATION_ID.equals("dev.idroid.panel") ? "panvk-kbase-powerd" : BuildConfig.APPLICATION_ID + ".powerd");
     /** The Metal bundle: the phone's, and the same marked as watchOS's for the watch. */
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
     private static final String WATCH_BUNDLE = "assets/gpu-watch/reims-graphics.bundle/";
@@ -166,7 +168,7 @@ final class Gpu {
         int uid = android.os.Process.myUid();
         String quoted = "'" + bin.getPath().replace("'", "'\\''") + "'";
         try {
-            Process p = new ProcessBuilder("su", "-c", quoted + " --allow-uid " + uid)
+            Process p = new ProcessBuilder("su", "-c", POWERD_ENV + " " + quoted + " --allow-uid " + uid)
                     .redirectErrorStream(true)
                     .start();
             boolean finished = p.waitFor(4, java.util.concurrent.TimeUnit.SECONDS);
@@ -368,6 +370,7 @@ final class Gpu {
         Collections.addAll(o,
                 "--env", "IDROID_VULKAN_DRIVER_NAME=" + PANVK,
                 "--env", "IDROID_DISPLAY_LINEAR=1",
+                "--env", POWERD_ENV,
                 "--env", "PANVK_KBASE_DEVICE=/dev/mali0",
                 "--env", "PAN_KMOD_RESTRICT_TO_BACKENDS=kbase",
                 "--env", "PANVK_KBASE_MTK_PROFILE=" + powerProfile(c).id);

@@ -14,6 +14,11 @@
 name: APK
 
 on:
+  workflow_call:
+    inputs:
+      lab:
+        type: boolean
+        default: false
   push:
     branches: [main, feat/android-panvk-kbase]
     tags: ['v*']
@@ -22,6 +27,10 @@ on:
     paths-ignore: ['site/**', '**/*.md', '.github/workflows/site.yml', '.github/workflows/issues.yml', '.github/workflows/pr-review.yml', '.github/workflows/docker.yml', '.github/ISSUE_TEMPLATE/**', '.github/scripts/**', '.github/prompts/**']
   workflow_dispatch:
     inputs:
+      lab:
+        description: "Build iDroid Lab (dev.idroid.panel.lab) alongside iDroid"
+        type: boolean
+        default: false
       panvk_repo:
         description: "GitHub repo publishing Android PanVK kbase release assets"
         required: false
@@ -36,7 +45,7 @@ on:
         default: "macos-26-intel"
 
 concurrency:
-  group: apk-${{ github.ref }}
+  group: apk-${{ inputs.lab && 'lab-' || '' }}${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
@@ -203,6 +212,8 @@ jobs:
     needs: [ios-guest, android-native]
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      IDROID_LAB: ${{ inputs.lab && 'true' || 'false' }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -251,8 +262,8 @@ jobs:
           mkdir -p build
           if [ -n "$KEYSTORE" ]; then
             echo "$KEYSTORE" | base64 --decode > build/debug.keystore
-          elif [[ "$GITHUB_REF" == refs/tags/* ]]; then
-            echo "::error::a release needs the project's key (secret ANDROID_KEYSTORE)"; exit 1
+          elif [[ "$GITHUB_REF" == refs/tags/* || "$IDROID_LAB" == true ]]; then
+            echo "::error::release and Lab builds require ANDROID_KEYSTORE"; exit 1
           else
             echo "::warning::no ANDROID_KEYSTORE secret: signed with a key made for this run"
           fi
@@ -263,7 +274,9 @@ jobs:
           ANDROID_KEY_PASS: ${{ secrets.ANDROID_KEY_PASS }}
           ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
         run: |
-          if ! git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
+          if [[ "$IDROID_LAB" == true ]]; then
+            export VERSION_NAME="0.0-lab-$(git rev-parse --short HEAD)-r${GITHUB_RUN_NUMBER}"
+          elif ! git describe --tags --match 'v[0-9]*' >/dev/null 2>&1; then
             export VERSION_NAME="0.0-panvk-$(git rev-parse --short HEAD)-r${GITHUB_RUN_NUMBER}"
           fi
           scripts/build-apk.sh | tee build/apk.log
@@ -271,15 +284,29 @@ jobs:
           if grep '^build-apk.sh: no' build/apk.log; then exit 1; fi
           NAME=iDroid-${GITHUB_REF_NAME//\//-}
           [[ "$GITHUB_REF" == refs/tags/* ]] || NAME=iDroid-$(git rev-parse --short HEAD)-r${GITHUB_RUN_NUMBER}
+          if [[ "$IDROID_LAB" == true ]]; then
+            NAME=iDroid-Lab-$(git rev-parse --short HEAD)-r${GITHUB_RUN_NUMBER}
+          fi
           mkdir -p out && cp build/apk/idroid.apk "out/$NAME.apk"
           echo "=== Verify APK signature ==="
           BT="$ANDROID_HOME/build-tools/$(ls "$ANDROID_HOME/build-tools" | sort -V | tail -1)"
-          "$BT/apksigner" verify --print-certs "out/$NAME.apk"
-          echo "=== Verify bundled GPU drivers in APK ==="
-          unzip -l "out/$NAME.apk" | grep -E 'libvulkan_|libpanvk_powerd|libidroid_vulkan|libmain_hook'
-          unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_freedreno.so'
-          unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libvulkan_panfrost.so'
-          unzip -l "out/$NAME.apk" | grep -q 'lib/arm64-v8a/libpanvk_powerd.so'
+          "$BT/apksigner" verify --print-certs "out/$NAME.apk" | tee build/signature.txt
+          "$BT/aapt2" dump badging "out/$NAME.apk" > build/badging.txt
+          if [[ "$IDROID_LAB" == true ]]; then
+            grep -Fq "certificate SHA-256 digest: d391240bce211d3ed58c91b233123db08334b9a6313d52b09361dc67b986d7f3" build/signature.txt
+            grep -Fq "package: name='dev.idroid.panel.lab'" build/badging.txt
+            grep -Fxq "application-label:'iDroid Lab'" build/badging.txt
+          else
+            grep -Fq "package: name='dev.idroid.panel'" build/badging.txt
+          fi
+          grep -Fq "launchable-activity: name='dev.idroid.panel.MainActivity'" build/badging.txt
+          unzip -Z1 "out/$NAME.apk" > build/entries.txt
+          for entry in lib/arm64-v8a/lib{ikernel,fwprep,gpuhost,reims_vgpu,reims_vgpu_compile,idroidpanel,idroidrelay,vulkan_freedreno,vulkan_panfrost,panvk_powerd,idroid_vulkan,main_hook,hook_impl,file_redirect_hook,gsl_alloc_hook}.so \
+            assets/{gpu,gpu-watch}/reims-graphics.bundle/reims-graphics \
+            assets/audio/iDroidAudio.driver/iDroidAudio assets/camera/ISP.mediacapture \
+            assets/daemons/{idroid-installd,idroid-dns}; do
+            grep -Fxq "$entry" build/entries.txt || { echo "::error::Missing $entry"; exit 1; }
+          done
           (cd out && sha256sum "$NAME.apk" | tee "$NAME.apk.sha256")
           echo "NAME=$NAME" >> "$GITHUB_ENV"
 
@@ -290,7 +317,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: ${{ !inputs.lab && startsWith(github.ref, 'refs/tags/v') }}
     needs: build
     runs-on: ubuntu-latest
     permissions:
