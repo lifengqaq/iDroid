@@ -161,6 +161,16 @@ public final class SettingsActivity extends Activity {
             row(g, getString(R.string.settings_pip), getString(on ? R.string.settings_pip_on : R.string.settings_pip_off),
                     v -> { prefs.edit().putBoolean(MainActivity.PIP, !on).apply(); render(); });
         }
+        if (Device.current(this) == Device.PHONE) {
+            android.content.SharedPreferences prefs = getSharedPreferences(PhoneDisplay.PREFS, MODE_PRIVATE);
+            PhoneDisplay display = new PhoneDisplay(prefs.getInt(PhoneDisplay.WIDTH, 390),
+                    prefs.getInt(PhoneDisplay.SCALE, 3));
+            LinearLayout screen = group(getString(R.string.phone_display));
+            row(screen, getString(R.string.phone_zoom), getString(R.string.phone_points, display.points),
+                    v -> chooseDisplay(prefs, display, true));
+            row(screen, getString(R.string.phone_quality), display.scale + "× · " + display.mode(),
+                    v -> chooseDisplay(prefs, display, false));
+        }
         if (Device.current(this) == Device.WATCH) {
             // On a wrist by default: a watch on its charger shows Nightstand mode when left alone.
             boolean on = BatteryLink.watchOnCharger(this);
@@ -225,6 +235,27 @@ public final class SettingsActivity extends Activity {
                     }, "switch device").start();
                 })
                 .show();
+    }
+
+    private void chooseDisplay(android.content.SharedPreferences prefs, PhoneDisplay current, boolean zoom) {
+        int[] choices = zoom ? PhoneDisplay.WIDTHS : new int[]{2, 3};
+        String[] labels = new String[choices.length];
+        int checked = 0;
+        for (int i = 0; i < choices.length; i++) {
+            int n = choices[i];
+            if (n == (zoom ? current.points : current.scale)) checked = i;
+            PhoneDisplay mode = zoom ? new PhoneDisplay(n, current.scale) : new PhoneDisplay(current.points, n);
+            labels[i] = zoom ? getString(R.string.phone_points, n) : n + "× · " + mode.mode();
+        }
+        new android.app.AlertDialog.Builder(this)
+                .setTitle(zoom ? R.string.phone_zoom : R.string.phone_quality)
+                .setSingleChoiceItems(labels, checked, (dialog, which) -> {
+                    prefs.edit().putInt(zoom ? PhoneDisplay.WIDTH : PhoneDisplay.SCALE, choices[which]).apply();
+                    dialog.dismiss();
+                    render();
+                    android.widget.Toast.makeText(this, R.string.phone_next_boot, android.widget.Toast.LENGTH_LONG).show();
+                })
+                .setNegativeButton(android.R.string.cancel, null).show();
     }
 
     private void about() {
