@@ -11,6 +11,8 @@ permissions:
 
 jobs:
   lab:
+    permissions:
+      contents: write
     uses: ./.github/workflows/apk.yml
     with:
       lab: true
