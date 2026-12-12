@@ -31,10 +31,11 @@ import java.util.zip.ZipFile;
  */
 final class Gpu {
     private static final String TAG = "iDroid";
+    static final boolean LAB = BuildConfig.APPLICATION_ID.equals("dev.idroid.panel.lab");
     /** The host's socket, in the abstract namespace: this app's processes alone may connect. */
     private static final String SOCKET = "@" + BuildConfig.APPLICATION_ID + ".gpu";
     private static final String POWERD_ENV = "PANVK_KBASE_POWERD_SOCKET=" +
-            (BuildConfig.APPLICATION_ID.equals("dev.idroid.panel") ? "panvk-kbase-powerd" : BuildConfig.APPLICATION_ID + ".powerd");
+            (LAB ? BuildConfig.APPLICATION_ID + ".powerd" : "panvk-kbase-powerd");
     /** The Metal bundle: the phone's, and the same marked as watchOS's for the watch. */
     private static final String BUNDLE = "assets/gpu/reims-graphics.bundle/";
     private static final String WATCH_BUNDLE = "assets/gpu-watch/reims-graphics.bundle/";
@@ -305,12 +306,12 @@ final class Gpu {
         return Probe.REFUSED;
     }
 
-    /**
-     * The drivers to try, in order. An explicit Mode tries only that driver (falling back to
-     * SYSTEM if the package does not carry it). AUTO prefers PanVK on Mali (/dev/mali0) with
-     * system fallback, keeps system-first then Turnip on Adreno (/dev/kgsl-3d0), and promotes
-     * whichever driver succeeded last time with the same package and system stamp.
-     */
+    static Driver lastDriver(Context c, File home) {
+        if (home == null) return null;
+        List<String> lines = Kernel.lines(new File(home, DRIVER));
+        return lines.size() == 2 && stamp(c).equals(lines.get(1)) ? Driver.byId(lines.get(0)) : null;
+    }
+
     private static List<Driver> drivers(Context c, File home) {
         Mode m = mode(c);
         List<Driver> order = new ArrayList<>();
@@ -329,25 +330,18 @@ final class Gpu {
 
         boolean hasMali = new File("/dev/mali0").exists();
         boolean hasAdreno = new File("/dev/kgsl-3d0").exists();
+        order.add(Driver.SYSTEM);
         if (hasMali && !hasAdreno) {
-            if (carries(c, Driver.PANVK)) order.add(Driver.PANVK);
-            order.add(Driver.SYSTEM);
+            if (carries(c, Driver.PANVK)) order.add(LAB ? 1 : 0, Driver.PANVK);
         } else if (hasAdreno) {
-            order.add(Driver.SYSTEM);
             if (carries(c, Driver.TURNIP)) order.add(Driver.TURNIP);
         } else {
-            order.add(Driver.SYSTEM);
             if (carries(c, Driver.PANVK)) order.add(Driver.PANVK);
             if (carries(c, Driver.TURNIP)) order.add(Driver.TURNIP);
         }
 
-        if (home != null) {
-            List<String> lines = Kernel.lines(new File(home, DRIVER));
-            if (lines.size() == 2 && stamp(c).equals(lines.get(1))) {
-                Driver last = Driver.byId(lines.get(0));
-                if (last != null && order.remove(last)) order.add(0, last);
-            }
-        }
+        Driver last = lastDriver(c, home);
+        if (last != null && order.remove(last)) order.add(0, last);
         return order;
     }
 

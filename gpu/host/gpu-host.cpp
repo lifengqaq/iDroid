@@ -782,6 +782,7 @@ class Host {
   // queues' rings (RgfxAccelerator::queueInterrupt), which wakes a process's completion thread
   // for a ring whose producer moved and that holds records the process has not taken.
   void service_loop() {
+    frame_hint_.register_service_thread();
     const uint64_t data = RGFX_CONTROL_RING_DATA_SIZE;
     uint64_t serviced = 0;
     for (;;) {

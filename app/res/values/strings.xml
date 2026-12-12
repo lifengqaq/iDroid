@@ -152,10 +152,12 @@
     <string name="settings_gpu">Graphics</string>
     <string name="settings_gpu_driver">GPU driver</string>
     <string name="settings_gpu_driver_auto">Auto (PanVK on Mali, system/Turnip on Adreno)</string>
+    <string name="settings_gpu_driver_auto_lab">Auto (system first, then PanVK or Turnip)</string>
+    <string name="settings_gpu_driver_auto_last">Auto · Last successful initialization was %1$s</string>
     <string name="settings_gpu_driver_panvk">PanVK (Mali kbase, Vulkan 1.4)</string>
     <string name="settings_gpu_driver_turnip">Turnip (Adreno KGSL)</string>
     <string name="settings_gpu_driver_system">System vendor driver</string>
-    <string name="settings_gpu_restart_hint">Restart iDroid for the new GPU driver to take effect.</string>
+    <string name="settings_gpu_restart_hint">Force stop this app in Android settings and reopen it to use the new GPU driver.</string>
     <string name="settings_panvk_powerd">PanVK Root DVFS (panvk-kbase-powerd)</string>
     <string name="settings_panvk_powerd_on">On: starts root GPU/DDR frequency arbiter for Mali PanVK</string>
     <string name="settings_panvk_powerd_off">Off: uses system default DVFS (requires Root to enable)</string>

@@ -179,7 +179,12 @@ public final class SettingsActivity extends Activity {
                     v -> { BatteryLink.setWatchOnCharger(this, !on); go(Page.MAIN); });
         }
         g = group(getString(R.string.settings_gpu));
-        row(g, getString(R.string.settings_gpu_driver), gpuModeLabel(Gpu.mode(this)), v -> chooseGpuMode());
+        Gpu.Mode mode = Gpu.mode(this);
+        Gpu.Driver last = Gpu.lastDriver(this, Kernel.home(this));
+        String driverDetail = mode == Gpu.Mode.AUTO && last != null
+                ? getString(R.string.settings_gpu_driver_auto_last, gpuModeLabel(Gpu.Mode.byId(last.id)))
+                : gpuModeLabel(mode);
+        row(g, getString(R.string.settings_gpu_driver), driverDetail, v -> chooseGpuMode());
         if (Gpu.carriesPowerd(this)) {
             boolean powerdOn = Gpu.rootPowerdEnabled(this);
             row(g, getString(R.string.settings_panvk_powerd),
@@ -370,7 +375,7 @@ public final class SettingsActivity extends Activity {
             case PANVK: return getString(R.string.settings_gpu_driver_panvk);
             case TURNIP: return getString(R.string.settings_gpu_driver_turnip);
             case SYSTEM: return getString(R.string.settings_gpu_driver_system);
-            default: return getString(R.string.settings_gpu_driver_auto);
+            default: return getString(Gpu.LAB ? R.string.settings_gpu_driver_auto_lab : R.string.settings_gpu_driver_auto);
         }
     }
 

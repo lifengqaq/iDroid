@@ -150,10 +150,12 @@
     <string name="settings_gpu">图形驱动</string>
     <string name="settings_gpu_driver">GPU 驱动</string>
     <string name="settings_gpu_driver_auto">自动（Mali 优先 PanVK，高通系统/Turnip）</string>
+    <string name="settings_gpu_driver_auto_lab">自动（优先系统驱动，失败时尝试 PanVK 或 Turnip）</string>
+    <string name="settings_gpu_driver_auto_last">自动 · 上次初始化成功的驱动为 %1$s</string>
     <string name="settings_gpu_driver_panvk">PanVK（Mali kbase，Vulkan 1.4）</string>
     <string name="settings_gpu_driver_turnip">Turnip（高通 Adreno KGSL）</string>
     <string name="settings_gpu_driver_system">系统自带驱动</string>
-    <string name="settings_gpu_restart_hint">重启 iDroid 后新 GPU 驱动生效。</string>
+    <string name="settings_gpu_restart_hint">在安卓应用设置中强行停止应用，再重新打开，新驱动才会生效。</string>
     <string name="settings_panvk_powerd">PanVK Root 性能调频（panvk-kbase-powerd）</string>
     <string name="settings_panvk_powerd_on">开：使用 Root 启动联发科 GPU/DDR 动态调频守护进程</string>
     <string name="settings_panvk_powerd_off">关：使用系统默认调频（开启需要 Root 权限）</string>

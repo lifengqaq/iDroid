@@ -22,11 +22,6 @@
 // one of no thread of this process's (the GPU's headroom alone) nothing, and one over the
 // compositor's threads in the guest no more than this one.
 //
-// The session's threads are this process's, all of them: each guest process's work runs on
-// threads of its own, which come and go with it. They are read again at most once a second,
-// as frames are reported, and a changed set replaces the session's (setThreads, API 34; before
-// it a new session). Where the device has no hint service (before API 33, or a manager or
-// session refused) nothing is reported, and the host runs as it would without.
 #pragma once
 #include <dirent.h>
 #include <dlfcn.h>
@@ -34,6 +29,7 @@
 #include <stdlib.h>
 #include <sys/types.h>
 #include <time.h>
+#include <unistd.h>
 
 #include <algorithm>
 #include <mutex>
@@ -44,6 +40,11 @@ class FrameHint {
   // `say` writes a line of the host's log.
   explicit FrameHint(void (*say)(const char* fmt, ...)) : say_(say) {}
 
+  void register_service_thread() {
+    std::lock_guard<std::mutex> hold(lock_);
+    service_tid_ = gettid();
+  }
+
   // A frame the window drew, `actual_ns` after the compositor's swap, against a refresh of
   // `period_ns`. Nothing for a time of none, or a frame that took a second or more (a guest
   // that stood still, not a frame).
@@ -52,7 +53,7 @@ class FrameHint {
     std::lock_guard<std::mutex> hold(lock_);
     if (!load()) return;
     const int64_t now = now_ns();
-    if (now - threads_at_ >= kSecondNs) update_threads(now);
+    if (now - threads_at_ >= kSecondNs) update_threads(now, period_ns);
     if (!session_) return;
     if (period_ns != target_ns_ && update_target_(session_, period_ns) == 0) target_ns_ = period_ns;
     report_(session_, actual_ns);
@@ -109,21 +110,35 @@ class FrameHint {
     return tids;
   }
 
-  // The session of this process's threads as they are now, made or changed where they differ
-  // from its own.
-  void update_threads(int64_t now) {
+  std::vector<int32_t> display_threads() const {
+    std::vector<int32_t> tids{gettid()};
+    if (service_tid_ > 0 && service_tid_ != tids.front()) tids.push_back(service_tid_);
+    return tids;
+  }
+
+  void update_threads(int64_t now, int64_t period_ns) {
     threads_at_ = now;
-    std::vector<int32_t> tids = threads();
+    std::vector<int32_t> tids = display_only_ ? display_threads() : threads();
     if (tids.empty() || tids == tids_) return;
     if (session_ && set_threads_ && set_threads_(session_, tids.data(), tids.size()) == 0) {
       tids_ = std::move(tids);
       return;
     }
     if (session_) close_(session_);
-    session_ = create_(manager_, tids.data(), tids.size(), target_ns_ ? target_ns_ : kSecondNs / 60);
-    if (!session_ && !refused_) say_("the frame hint: the session of %zu threads was refused", tids.size());
-    refused_ = !session_;
-    tids_ = session_ ? std::move(tids) : std::vector<int32_t>();
+    session_ = create_(manager_, tids.data(), tids.size(), period_ns);
+    if (!session_ && !display_only_) {
+      say_("the frame hint: %zu threads refused, trying the display threads", tids.size());
+      display_only_ = true;
+      tids = display_threads();
+      session_ = create_(manager_, tids.data(), tids.size(), period_ns);
+    }
+    if (!session_) {
+      say_("the frame hint: display session refused, disabling hints for this host");
+      manager_ = nullptr;
+      return;
+    }
+    target_ns_ = period_ns;
+    tids_ = std::move(tids);
   }
 
   // Once a second while frames are reported: how many, their median and longest time, and
@@ -143,7 +158,8 @@ class FrameHint {
 
   void (*say_)(const char* fmt, ...);
   std::mutex lock_;  // all below
-  bool loaded_ = false, refused_ = false;
+  bool loaded_ = false, display_only_ = false;
+  int32_t service_tid_ = 0;
   void* manager_ = nullptr;
   void* session_ = nullptr;
   CreateSession create_ = nullptr;
