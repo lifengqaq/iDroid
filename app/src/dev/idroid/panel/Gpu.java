@@ -58,6 +58,7 @@ final class Gpu {
     private static final String DRIVER = "gpu-driver";
     private static final String PREFS = "gpu";
     private static final String PREF_MODE = "mode";
+    private static final String PREF_CAMERA_GPU = "camera_gpu";
     private static final String PREF_ROOT_POWERD = "panvk_root_powerd";
     private static final String PREF_POWER_PROFILE = "panvk_power_profile";
 
@@ -130,6 +131,14 @@ final class Gpu {
         // Clear remembered driver across devices so the next boot/probe obeys the new mode.
         for (Device d : Device.values())
             new File(d.home(c), DRIVER).delete();
+    }
+
+    static boolean cameraGpuEnabled(Context c) {
+        return !LAB || Device.current(c) != Device.PHONE || prefs(c).getBoolean(PREF_CAMERA_GPU, false);
+    }
+
+    static void setCameraGpuEnabled(Context c, boolean enabled) {
+        prefs(c).edit().putBoolean(PREF_CAMERA_GPU, enabled).apply();
     }
 
     static boolean rootPowerdEnabled(Context c) {
@@ -492,7 +501,7 @@ final class Gpu {
         List<String> o = new ArrayList<>();
         Collections.addAll(o, "--gpu", SOCKET);
         File cameraProvider = new File(home, "root/System/Library/MediaCapture/ISP.mediacapture");
-        if (!cameraProvider.isFile())
+        if (!cameraProvider.isFile() || !cameraGpuEnabled(c))
             Collections.addAll(o, "--gpu-not", "cameracaptured");
         Collections.addAll(o, "--guest-env", "CA_DISABLE_PRECOMPILED_PIPELINES=1",
                 "--guest-env", "CA_DISABLE_COMPRESSED_CG_IMAGES=1",

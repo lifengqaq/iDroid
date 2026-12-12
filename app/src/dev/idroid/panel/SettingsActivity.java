@@ -185,6 +185,17 @@ public final class SettingsActivity extends Activity {
                 ? getString(R.string.settings_gpu_driver_auto_last, gpuModeLabel(Gpu.Mode.byId(last.id)))
                 : gpuModeLabel(mode);
         row(g, getString(R.string.settings_gpu_driver), driverDetail, v -> chooseGpuMode());
+        if (Gpu.LAB && Device.current(this) == Device.PHONE) {
+            boolean cameraGpu = Gpu.cameraGpuEnabled(this);
+            row(g, getString(R.string.settings_camera_gpu),
+                    getString(cameraGpu ? R.string.settings_camera_gpu_on : R.string.settings_camera_gpu_off),
+                    v -> {
+                        Gpu.setCameraGpuEnabled(this, !cameraGpu);
+                        render();
+                        android.widget.Toast.makeText(this, R.string.settings_gpu_restart_hint,
+                                android.widget.Toast.LENGTH_LONG).show();
+                    });
+        }
         if (Gpu.carriesPowerd(this)) {
             boolean powerdOn = Gpu.rootPowerdEnabled(this);
             row(g, getString(R.string.settings_panvk_powerd),
