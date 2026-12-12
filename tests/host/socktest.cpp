@@ -58,10 +58,13 @@ namespace kevent {
 void socket_connecting(int) {}
 void fd_replaced(int) {}
 }  // namespace kevent
+// bsd_net.cpp asks torch whether a socket fd is a writable /dev/idroid-torch descriptor, to
+// refuse SCM_RIGHTS of its opener-scoped write access (kernel/torch.cpp). This test is not of
+// torch, and no /dev/idroid-torch is opened here, so neither answer ever matches.
 namespace torch {
 bool is_inherited_writable(int) { return false; }
 bool is_writable_fd(int) { return false; }
-}
+}  // namespace torch
 }  // namespace idroid
 
 namespace idroid::trap {
